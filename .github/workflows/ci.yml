@@ -2,41 +2,159 @@ name: CI - Build and Test
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [main, develop]
   pull_request:
-    branches: [ main, develop ]
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build-and-test:
+  backend:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 25
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/cache@v5
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Packages.props', '**/NuGet.Config') }}
+      - run: dotnet restore CarRental.slnx
+      - run: dotnet build CarRental.slnx -c Release --no-restore
+      - name: Start disposable SQL Server and verify login
+        run: |
+          export MSSQL_SA_PASSWORD="Ci!7$(openssl rand -hex 24)"
+          echo "::add-mask::$MSSQL_SA_PASSWORD"
+          docker run -d --rm --name ci-sql -p 127.0.0.1:1433:1433 \
+            -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD \
+            mcr.microsoft.com/mssql/server:2022-latest
+          for attempt in {1..30}; do
+            if docker exec ci-sql sh -c 'SQLCMDPASSWORD=$MSSQL_SA_PASSWORD /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -l 2 -b -Q "SELECT 1"' >/dev/null 2>&1; then
+              echo "CARRENTAL_TEST_CONN=Server=127.0.0.1,1433;User ID=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::SQL Server did not accept a test query"
+          exit 1
+      - name: Unit and SQL integration tests
+        run: |
+          dotnet test tests/CarRental.Tests -c Release --no-build \
+            --logger 'trx;LogFileName=backend.trx' --results-directory reports \
+            --collect 'XPlat Code Coverage'
+      - name: Verify test execution and report coverage
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
 
-    - name: Setup .NET 10
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: '10.0.x'
+          root = ET.parse("reports/backend.trx")
+          counts = root.find(".//{*}Counters").attrib
+          total, passed, executed = (int(counts[k]) for k in ("total", "passed", "executed"))
+          skipped = total - executed
+          print(f"### .NET: {passed}/{total} passed, {skipped} skipped")
+          if not total or skipped or passed != total:
+              raise SystemExit("Missing, skipped or failed .NET tests")
+          if not any(".Integration." in t.get("className", "") for t in root.iterfind(".//{*}TestMethod")):
+              raise SystemExit("No integration tests discovered")
+          coverage = ET.parse(next(Path("reports").rglob("coverage.cobertura.xml")))
+          print(f"Line coverage: {float(coverage.getroot().attrib['line-rate']):.1%}")
+          PY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: backend-reports
+          path: reports/
+          retention-days: 14
+      - name: Remove SQL Server
+        if: always()
+        run: docker rm -f ci-sql
 
-    - name: Restore dependencies
-      run: dotnet restore CarRental.slnx
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
 
-    - name: Build solution
-      run: dotnet build CarRental.slnx --configuration Release --no-restore
+  ai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: ai-service/requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python train_model.py
+      - run: python import_price_model.py artifacts/car-rental-price-model.zip
+      - name: Pytest and coverage
+        run: python -m coverage run --source=. --omit='tests/*' -m pytest -q --junitxml=reports/pytest.xml
+      - name: Report Python coverage
+        if: always()
+        run: |
+          python -m coverage xml -o reports/coverage.xml
+          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ai-reports
+          path: ai-service/reports/
+          retention-days: 14
 
-    - name: Run tests
-      run: dotnet test tests/CarRental.Tests/CarRental.Tests.csproj --configuration Release --no-build --verbosity normal
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - context: .
+            file: src/CarRental.API/Dockerfile
+          - context: frontend
+            file: frontend/Dockerfile
+          - context: ai-service
+            file: ai-service/Dockerfile
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: docker build -f "${{ matrix.file }}" "${{ matrix.context }}"
 
-    - name: Setup Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.12'
-
-    - name: AI service tests (train model + pytest)
-      working-directory: ai-service
-      run: |
-        pip install -r requirements-dev.txt
-        python train_model.py
-        python import_price_model.py artifacts/car-rental-price-model.zip
-        python -m pytest -q
+  # Preserve the original status check for branch protection.
+  build-and-test:
+    if: always()
+    needs: [backend, frontend, ai, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ join(needs.*.result, ',') }}" = 'success,success,success,success'
