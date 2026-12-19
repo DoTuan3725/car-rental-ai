@@ -70,7 +70,7 @@ Huấn luyện AI giá: tải [notebook Kaggle](ai-service/notebooks/train_price
 | Frontend | React + Vite | Gọi API qua JWT |
 | DB | SQL Server | 6 bảng: Customer, Car, CarImage, Booking, Payment, ReturnRecord |
 | Lưu trữ | MinIO | Bucket `car-rental`, ảnh xe định dạng WebP |
-| DevOps | Docker Compose, GitHub Actions | CI build và test trên PR; CD dự kiến Railway/Render |
+| DevOps | Docker Compose, GitHub Actions | CI kiểm tra .NET + SQL Server, frontend, AI và 3 Docker image; CD dự kiến Railway/Render |
 
 ## Cấu trúc repo
 
@@ -232,6 +232,14 @@ Khi mô hình chưa nạp được, FastAPI vẫn trả giá theo luật với `
 `README.md` giữ hiện trạng tổng quan; `docs/architecture.md` là bản đồ code; `docs/api-contract.md` giữ contract hiện tại; EF migrations giữ schema thực thi; `docs/erd.dbml` minh họa schema; `docs/decisions.md` giữ lịch sử quyết định. Kế hoạch và backlog là công việc dự kiến, không phải bằng chứng đã hoàn thành.
 
 Ngày 26/10/2026 bỏ hai hướng dẫn Jira cũ (`scrum-jira-backlog.md`, `jira-project-management-guide.md`) vì trùng và khác key/lịch của backlog chính. Bỏ DDL viết tay `erd.sql` vì sai tên bảng, enum và quan hệ Payment; dùng EF migrations thay thế, không tạo lại schema độc lập.
+
+## Kiểm tra CI
+
+Khi push hoặc mở PR vào `develop`/`main`, GitHub Actions chạy song song backend, frontend, AI và build ba Docker image. `build-and-test` chỉ đạt khi cả bốn nhóm đạt. Có thể chạy lại tại **Actions → CI - Build and Test → Run workflow**.
+
+Backend dùng SQL Server 2022 tạm, không cần secret hay database của nhóm. CI yêu cầu có test tích hợp và không có test .NET bị bỏ qua. Khi chạy local, nếu đặt `CARRENTAL_TEST_CONN`, hãy trỏ tới SQL Server thử nghiệm cho phép tạo/xóa database, không chỉ định `Database`; lỗi kết nối hoặc migration sẽ làm test thất bại.
+
+Xem độ bao phủ dòng ở **Summary**. Tải `backend-reports` (TRX, Cobertura) và `ai-reports` (JUnit, Cobertura) trong **Artifacts** trong vòng 14 ngày.
 
 ## Quy trình Git
 

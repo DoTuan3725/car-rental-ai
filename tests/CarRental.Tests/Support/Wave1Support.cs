@@ -25,7 +25,10 @@ public class TempDb : IAsyncLifetime
             await db.Database.MigrateAsync();
             Available = true;
         }
-        catch (Exception) { Available = false; }
+        catch (Exception) when (Environment.GetEnvironmentVariable("CARRENTAL_TEST_CONN") is null)
+        {
+            Available = false;
+        }
     }
 
     public virtual async Task DisposeAsync()

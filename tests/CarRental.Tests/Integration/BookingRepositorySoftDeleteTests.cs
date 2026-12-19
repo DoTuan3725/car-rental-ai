@@ -27,7 +27,7 @@ public sealed class BookingRepositorySoftDeleteTests : IAsyncLifetime
             await db.Database.MigrateAsync();
             _available = true;
         }
-        catch (Exception)
+        catch (Exception) when (Environment.GetEnvironmentVariable("CARRENTAL_TEST_CONN") is null)
         {
             _available = false;
         }
