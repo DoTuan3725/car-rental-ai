@@ -33,7 +33,7 @@ public sealed class RentalLifecycleIntegrationTests : IAsyncLifetime
             await db.Database.MigrateAsync();
             _ready = true;
         }
-        catch (Exception)
+        catch (Exception) when (Environment.GetEnvironmentVariable("CARRENTAL_TEST_CONN") is null)
         {
             _ready = false; // các test [LocalDbFact] đã bị Skip nếu server không có; nếu lỗi migrate thì test sẽ fail ở NewContext
         }
